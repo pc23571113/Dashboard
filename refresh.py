@@ -14,7 +14,7 @@ PAGE = Path(__file__).with_name("index.html")
 MARKER = "<!-- SNAPSHOT -->"
 TAG = '<script type="application/json" id="snapshot">'
 START_YEARS = {"^GSPC": 1927, "^IXIC": 1970, "^SOX": 1994, "^TWII": 1997,
-               "2330.TW": 2000, "0050.TW": 2009, "GC=F": 2000, "BTC-USD": 2014}
+               "2330.TW": 2000, "0050.TW": 2009, "GC=F": 2000, "BTC-USD": 2014, "TWD=X": 2008}
 
 def get_json(url):
     request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
