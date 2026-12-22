@@ -140,6 +140,57 @@ def recent_twse(assets):
             print(f"TWSE {date} skipped: {error}", flush=True)
     return updates
 
+def latest_quote(symbol):
+    if symbol == "XAUUSD":
+        feed = get_json("https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD")
+        item = max(feed, key=lambda row: row["ts"])
+        q = item["spreadProfilePrices"][0]
+        if not 0 < q["bid"] <= q["ask"] < q["bid"]*1.01:
+            raise ValueError("invalid spread")
+        price, ts = (q["bid"]+q["ask"])/2, item["ts"]/1000
+    elif symbol == "BTC-USD":
+        trade = get_json("https://api.kraken.com/0/public/Trades?pair=XBTUSD&count=1")["result"]["XXBTZUSD"][-1]
+        price, ts = float(trade[0]), trade[2]
+    else:
+        meta = get_json("https://query1.finance.yahoo.com/v8/finance/chart/"
+                        +quote(symbol,safe="")+"?range=5d&interval=1d")["chart"]["result"][0]["meta"]
+        if meta["symbol"] != symbol:
+            raise ValueError("unexpected symbol")
+        price, ts = meta["regularMarketPrice"], meta["regularMarketTime"]
+    stamp = datetime.fromtimestamp(ts, timezone.utc)
+    age = (datetime.now(timezone.utc)-stamp).total_seconds()
+    if not (0 < price < 1e10 and -60 <= age <= 7200):
+        raise ValueError("no recent trade or quote")
+    zone = ZoneInfo("America/New_York") if symbol.startswith("^") else timezone.utc
+    day = stamp.astimezone(zone)
+    if symbol != "BTC-USD" and day.weekday() >= 5:
+        raise ValueError("weekend")
+    return day.date().isoformat(), [round(price, 6), stamp.isoformat(timespec="seconds")]
+
+
+def refresh_quotes(assets):
+    by_symbol = {a["symbol"]: a for a in assets}
+    symbols = ["XAUUSD","BTC-USD","TWD=X","^GSPC","^IXIC","^SOX"]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        jobs = {s: pool.submit(latest_quote,s) for s in symbols}
+        for symbol, job in jobs.items():
+            asset = by_symbol[symbol]
+            confirmed = dict(asset["rows"])
+            # Never make an intraday quote a daily close. Retire it when the daily data arrives.
+            samples = {d:v for d,v in asset.get("samples",{}).items() if d not in confirmed}
+            try:
+                day, sample = job.result()
+                if day > asset["rows"][-1][0] and (day not in samples or samples[day][1] < sample[1]):
+                    samples[day] = sample
+                    print(symbol,day,sample,flush=True)
+            except Exception as error:
+                print(f"{symbol} quote skipped: {error}",flush=True)
+            if samples:
+                asset["samples"] = samples
+            else:
+                asset.pop("samples",None)
+
+
 if __name__ == "__main__":
     before, snapshot, after = PAGE.read_text(encoding="utf-8").split(MARKER)
     assets = json.loads(snapshot.removeprefix(TAG).removesuffix("</script>"))
@@ -193,6 +244,7 @@ if __name__ == "__main__":
         ordered = sorted((new | old | official.get(symbol, {})).items())
         asset["rows"] = ordered
         print(symbol, ordered[0][0], ordered[-1][0], len(ordered), flush=True)
+    refresh_quotes(assets)
     payload = json.dumps(assets, ensure_ascii=False, separators=(",", ":"))
     temp = PAGE.with_suffix(".tmp")
     temp.write_text(MARKER.join((before, TAG+payload+"</script>", after)), encoding="utf-8")
