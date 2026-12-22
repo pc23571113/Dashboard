@@ -29,18 +29,38 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Refresh market data
-        run: python3 refresh.py
-
-      - name: Save updated data
+           - name: Refresh and save market data
+        shell: bash
         run: |
-          if ! git diff --quiet -- index.html; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3; do
+            git fetch origin main
+            base=$(git rev-parse FETCH_HEAD)
+            git reset --hard "$base"
+
+            python3 refresh.py
+
+            if git diff --quiet -- index.html; then
+              exit 0
+            fi
+
             git add index.html
             git commit -m "Update market data"
-            git push
-          fi
+
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+
+            git fetch origin main
+            if [ "$(git rev-parse FETCH_HEAD)" = "$base" ]; then
+              exit 1
+            fi
+          done
+
+          echo "::error::main kept changing during the market data update"
+          exit 1
 
       - uses: actions/configure-pages@v5
 
