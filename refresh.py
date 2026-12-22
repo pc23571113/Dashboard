@@ -81,6 +81,24 @@ def early_bitcoin():
         raise ValueError("incomplete Coin Metrics BTC history")
     return rows
 
+def kraken_daily_closes(after_date):
+    # Kraken's open 00:00 UTC candle is returned alongside completed daily bars.
+    since = datetime.fromisoformat(after_date).replace(tzinfo=timezone.utc)
+    url = ("https://api.kraken.com/0/public/OHLC"
+           f"?pair=XBTUSD&interval=1440&since={int(since.timestamp())}")
+    report = get_json(url)
+    if report.get("error"):
+        raise ValueError(f"Kraken data unavailable: {report['error']}")
+    today = NOW.date().isoformat()
+    rows = {}
+    for candle in report["result"]["XXBTZUSD"]:
+        date = datetime.fromtimestamp(candle[0], timezone.utc).date().isoformat()
+        close = float(candle[4])
+        if after_date < date < today and close > 0:
+            rows[date] = close
+    return rows
+
+
 TWSE_SYMBOLS = {"^TWII", "0050.TW", "2330.TW"}
 
 def twse_closes(report, date):
@@ -107,7 +125,7 @@ def recent_twse(assets):
     latest = min(datetime.fromisoformat(a["rows"][-1][0]).date()
                  for a in assets if a["symbol"] in TWSE_SYMBOLS)
     updates = defaultdict(dict)
-    for offset in range(min((today-latest).days, 14), -1, -1):
+    for offset in range(min(max((today-latest).days, 7), 14), -1, -1):
         day = today - timedelta(days=offset)
         if day.weekday() >= 5:
             continue
@@ -128,7 +146,7 @@ if __name__ == "__main__":
     jobs = []
     for asset in assets:
         symbol = asset["symbol"]
-        if symbol == "XAUUSD":
+        if symbol in ("XAUUSD", "BTC-USD"):
             continue
         first = int(asset["rows"][0][0][:4])
         for year in range(START_YEARS[symbol], first, 10):
@@ -141,6 +159,7 @@ if __name__ == "__main__":
         bitcoin = next(asset for asset in assets if asset["symbol"] == "BTC-USD")
         btc = pool.submit(early_bitcoin) if bitcoin["rows"][0][0] > "2010-12-31" else None
         gold = pool.submit(spot_gold) if any(asset["symbol"] == "XAUUSD" for asset in assets) else None
+        btc_recent_task = pool.submit(kraken_daily_closes, bitcoin["rows"][-1][0])
         for job, task in [(job,pool.submit(yahoo,job)) for job in jobs]:
             try:
                 symbol, rows = task.result()
@@ -157,7 +176,14 @@ if __name__ == "__main__":
                 extended["BTC-USD"].update(btc.result())
             except (OSError, ValueError, KeyError) as error:
                 print(f"Coin Metrics backfill skipped: {error}", flush=True)
+        try:
+            btc_recent = btc_recent_task.result()
+            print("Kraken BTC/USD dates:", ", ".join(btc_recent) or "no new completed UTC candles", flush=True)
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            btc_recent = {}
+            print(f"Kraken BTC/USD update skipped: {error}", flush=True)
     official = recent_twse(assets)
+    official["BTC-USD"] = btc_recent
     for asset in assets:
         symbol = asset["symbol"]
         old = dict(asset["rows"])
