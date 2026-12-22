@@ -1,7 +1,7 @@
 """Backfill and update the embedded daily snapshot in index.html."""
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import csv
 import json
 from pathlib import Path
@@ -81,6 +81,47 @@ def early_bitcoin():
         raise ValueError("incomplete Coin Metrics BTC history")
     return rows
 
+TWSE_SYMBOLS = {"^TWII", "0050.TW", "2330.TW"}
+
+def twse_closes(report, date):
+    if report.get("stat") != "OK" or report.get("date") != date:
+        return {}
+    closes = {}
+    for table in report.get("tables", []):
+        fields = table.get("fields", [])
+        if "指數" in fields and "收盤指數" in fields:
+            for row in table["data"]:
+                if row[fields.index("指數")] == "發行量加權股價指數":
+                    closes["^TWII"] = float(row[fields.index("收盤指數")].replace(",", ""))
+        if "證券代號" in fields and "收盤價" in fields:
+            for row in table["data"]:
+                symbol = row[fields.index("證券代號")] + ".TW"
+                if symbol in TWSE_SYMBOLS:
+                    price = row[fields.index("收盤價")].replace(",", "")
+                    if price not in ("", "--", "---"):
+                        closes[symbol] = float(price)
+    return closes
+
+def recent_twse(assets):
+    today = NOW.astimezone(ZoneInfo("Asia/Taipei")).date()
+    latest = min(datetime.fromisoformat(a["rows"][-1][0]).date()
+                 for a in assets if a["symbol"] in TWSE_SYMBOLS)
+    updates = defaultdict(dict)
+    for offset in range(min((today-latest).days, 14), -1, -1):
+        day = today - timedelta(days=offset)
+        if day.weekday() >= 5:
+            continue
+        date = day.strftime("%Y%m%d")
+        url = ("https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
+               f"?date={date}&type=ALLBUT0999&response=json")
+        try:
+            for symbol, close in twse_closes(get_json(url), date).items():
+                if close > 0:
+                    updates[symbol][day.isoformat()] = close
+        except (OSError, ValueError, KeyError) as error:
+            print(f"TWSE {date} skipped: {error}", flush=True)
+    return updates
+
 if __name__ == "__main__":
     before, snapshot, after = PAGE.read_text(encoding="utf-8").split(MARKER)
     assets = json.loads(snapshot.removeprefix(TAG).removesuffix("</script>"))
@@ -116,16 +157,18 @@ if __name__ == "__main__":
                 extended["BTC-USD"].update(btc.result())
             except (OSError, ValueError, KeyError) as error:
                 print(f"Coin Metrics backfill skipped: {error}", flush=True)
+    official = recent_twse(assets)
     for asset in assets:
         symbol = asset["symbol"]
         old = dict(asset["rows"])
         new = extended[symbol]
         if symbol == "BTC-USD" and btc and "2010-12-31" in new:
             old = {day: close for day, close in old.items() if day >= "2015-01-01"}
-        ordered = sorted((new | old).items())
+        ordered = sorted((new | old | official.get(symbol, {})).items())
         asset["rows"] = ordered
         print(symbol, ordered[0][0], ordered[-1][0], len(ordered), flush=True)
     payload = json.dumps(assets, ensure_ascii=False, separators=(",", ":"))
     temp = PAGE.with_suffix(".tmp")
     temp.write_text(MARKER.join((before, TAG+payload+"</script>", after)), encoding="utf-8")
     temp.replace(PAGE)
+
