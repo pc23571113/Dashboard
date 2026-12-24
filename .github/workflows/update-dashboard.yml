@@ -1,6 +1,10 @@
 name: Update and publish Dashboard
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/update-dashboard.yml'
   schedule:
     - cron: '*/30 * * * *'
   workflow_dispatch:
@@ -29,7 +33,7 @@ jobs:
         with:
           python-version: '3.12'
 
-           - name: Refresh and save market data
+      - name: Refresh and save market data
         shell: bash
         run: |
           git config user.name "github-actions[bot]"
